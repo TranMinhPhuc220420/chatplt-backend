@@ -11,6 +11,8 @@ export default defineConfig({
         plugins: [
           cloudflareTest({
             wrangler: { configPath: "./wrangler.jsonc" },
+            // The AI binding is remote-only; tests must not need a Cloudflare account.
+            remoteBindings: false,
             miniflare: {
               bindings: {
                 SUPABASE_URL: "http://supabase.test",
