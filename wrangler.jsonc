@@ -1,0 +1,31 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "chatplt-backend",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // Reachable only through Service Bindings (see the frontend's wrangler.jsonc).
+  "workers_dev": false,
+  "preview_urls": false,
+  "ai": { "binding": "AI" },
+  // Runaway guard: one chat request needs < 10 subrequests.
+  "limits": { "subrequests": 20 },
+  "observability": { "enabled": true },
+  "vars": {
+    "MODEL_CLAUDE": "claude-sonnet-5-5",
+    "MODEL_GEMINI": "gemini-flash-latest",
+    "MODEL_GPT": "gpt-5.6",
+    "ENABLED_MODELS": "gemini",
+    "DEFAULT_MODEL": "gemini",
+    "EMBEDDING_MODEL": "gemini-embedding-001",
+    "EMBEDDING_DIMS": "768",
+    "SITE_URL": "https://yourname.dev",
+    "COLLECTION_SLUG": "about-me",
+    "RETRIEVAL_TOP_K": "8",
+    "RETRIEVAL_MIN_SCORE": "0.5",
+    "RL_IP_10M": "10",
+    "RL_IP_DAY": "50",
+    "RL_GLOBAL_DAY": "500"
+  }
+  // Secrets (wrangler secret put): SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY,
+  // GEMINI_API_KEY, RL_SALT, and optionally ANTHROPIC_API_KEY, OPENAI_API_KEY.
+}
