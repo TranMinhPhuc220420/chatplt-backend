@@ -76,7 +76,14 @@ export async function runIngest(opts: IngestOptions): Promise<IngestResult> {
   const result: IngestResult = { indexed: 0, skipped: 0, deleted: 0 };
   const keep: string[] = [];
 
-  for (const rel of await listMdx(opts.contentDir)) {
+  const files = await listMdx(opts.contentDir);
+  // Pruning keeps only what was found, so finding nothing (a wrong --content-dir)
+  // would wipe the index. Stop instead.
+  if (files.length === 0) {
+    throw new Error(`no .mdx files in ${opts.contentDir}/blog or ${opts.contentDir}/projects; is --content-dir the site's src/content?`);
+  }
+
+  for (const rel of files) {
     const meta = parseContentPath(rel);
     if (!meta) {
       log(`skip ${rel}: not <slug>.<en|ja>.mdx`);

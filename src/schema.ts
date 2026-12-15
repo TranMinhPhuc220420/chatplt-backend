@@ -42,6 +42,18 @@ function messageText(m: UIMessageLike): string {
     .trim();
 }
 
+/**
+ * A message's text for the LLM and for retrieval. A message with files but no
+ * text (the composer allows that) becomes "[attached: a.pdf, b.docx]", so the
+ * turn is never silently dropped.
+ */
+export function turnText(m: UIMessageLike): string {
+  const text = messageText(m);
+  if (text) return text;
+  const files = m.parts.filter((p) => p.type === "file").map((p) => (p as { filename?: string }).filename || "file");
+  return files.length ? `[attached: ${files.join(", ")}]` : "";
+}
+
 /** The body the frontend's DefaultChatTransport sends, plus `model` and `locale`. */
 export const ChatRequest = z
   .object({
@@ -59,6 +71,10 @@ export const ChatRequest = z
     const last = req.messages.at(-1);
     if (!last || last.role !== "user") {
       ctx.addIssue({ code: "custom", message: "last message must be from the user", path: ["messages"] });
+      return;
+    }
+    if (!turnText(last)) {
+      ctx.addIssue({ code: "custom", message: "last message has no text or files", path: ["messages"] });
       return;
     }
     if (messageText(last).length > MAX_QUESTION_CHARS) {
@@ -82,7 +98,7 @@ export function toTextTurns(req: ChatRequest, maxTurns: number): { role: "user" 
   const turns: { role: "user" | "assistant"; text: string }[] = [];
   for (const m of req.messages) {
     if (m.role === "system") continue;
-    const text = messageText(m);
+    const text = turnText(m);
     if (text) turns.push({ role: m.role, text });
   }
   return turns.slice(-maxTurns);

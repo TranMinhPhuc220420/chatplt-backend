@@ -90,6 +90,14 @@ describe("runIngest", () => {
     expect(embed).not.toHaveBeenCalled();
   });
 
+  test("a content dir with no posts fails instead of wiping the index", async () => {
+    const { db, docs } = memoryDb();
+    await runIngest({ ...base, contentDir, db, embed: fakeEmbed(), log: () => {} });
+    const wrongDir = path.dirname(contentDir); // e.g. ../chatplt/src instead of ../chatplt/src/content
+    await expect(runIngest({ ...base, contentDir: wrongDir, db, embed: fakeEmbed(), log: () => {} })).rejects.toThrow(/no \.mdx files/);
+    expect(docs.size).toBe(3);
+  });
+
   test("a removed file is deleted from the index", async () => {
     const { db, docs, rpc } = memoryDb();
     await runIngest({ ...base, contentDir, db, embed: fakeEmbed(), log: () => {} });

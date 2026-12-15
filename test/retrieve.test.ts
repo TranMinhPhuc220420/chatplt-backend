@@ -29,6 +29,11 @@ describe("buildRetrievalQuery", () => {
     expect(buildRetrievalQuery(req)).toBe("Cloud Runのコールドスタート対策は?\nそれは?");
   });
 
+  test("a file-only first turn searches by the attachment names", () => {
+    const req = ChatRequest.parse({ messages: [{ role: "user", parts: [{ type: "file", mediaType: "application/pdf", filename: "cv.pdf", url: "data:,x" }] }] });
+    expect(buildRetrievalQuery(req)).toBe("[attached: cv.pdf]");
+  });
+
   test("a long question is used alone", () => {
     const q = "How did the support copilot handle Japanese keyword search?";
     const req = ChatRequest.parse({ messages: [user("earlier question"), assistant("…"), user(q)] });

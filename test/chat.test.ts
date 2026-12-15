@@ -162,6 +162,20 @@ describe("POST /chat", () => {
     expect(prompt).not.toContain("OLD-CONTENT");
   });
 
+  test("a file-only first message still answers, with the file as the user turn", async () => {
+    const { model, calls } = textModel();
+    const { deps: d } = deps({ model });
+    const body = {
+      messages: [{ id: "1", role: "user", parts: [{ type: "file", mediaType: "text/plain", filename: "cv.txt", url: `data:text/plain;base64,${Buffer.from("CV-BODY").toString("base64")}` }] }],
+    };
+    const evs = await events(await handleChat(chatRequest(body), testEnv({ AI: { toMarkdown: vi.fn() } as unknown as Ai }), d));
+    expect(types(evs)).not.toContain("error");
+    expect(types(evs)).toContain("text-delta");
+    const prompt = JSON.stringify(calls[0]!.prompt);
+    expect(prompt).toContain("[attached: cv.txt]");
+    expect(prompt).toContain("CV-BODY");
+  });
+
   test("a short Japanese follow-up embeds both questions and searches ja", async () => {
     const { deps: d, embed, rpc } = deps();
     const body = { locale: "ja", messages: [user("Cloud Runのコールドスタート対策は?"), assistant("…"), user("それは?")] };

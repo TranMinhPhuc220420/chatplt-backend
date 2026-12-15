@@ -50,6 +50,7 @@ Apply the migrations in order (`supabase db push`, or paste each file into the S
 - `supabase/migrations/0001_init.sql`: pgvector, tables, RLS on, `about-me` collection
 - `supabase/migrations/0002_functions.sql`: `match_chunks`, `hit_rate_limit`, write RPCs
 - `supabase/migrations/0003_list_document_hashes.sql`: used by ingest to skip unchanged posts
+- `supabase/migrations/0004_guard_empty_prune.sql`: refuses to prune when ingest found nothing (a wrong `--content-dir`)
 
 Every function is executable by `service_role` only. RLS is on with no policies, so the anon key reads nothing.
 

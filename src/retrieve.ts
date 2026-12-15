@@ -2,7 +2,7 @@ import { callRpc, type Db } from "./db";
 import { embedTexts } from "./embed";
 import type { Config } from "./env";
 import type { RetrievedDoc } from "./prompt";
-import { isTextPart, type ChatRequest } from "./schema";
+import { turnText, type ChatRequest } from "./schema";
 
 const MAX_DOCS = 5;
 const SHORT_FOLLOW_UP_CHARS = 40;
@@ -16,13 +16,9 @@ interface MatchRow {
   score: number;
 }
 
-function text(m: ChatRequest["messages"][number]): string {
-  return m.parts.filter(isTextPart).map((p) => p.text.trim()).filter(Boolean).join(" ");
-}
-
 /** The latest question, prefixed by the previous one when it is a short follow-up ("why?"). */
 export function buildRetrievalQuery(req: ChatRequest): string {
-  const users = req.messages.filter((m) => m.role === "user").map(text).filter(Boolean);
+  const users = req.messages.filter((m) => m.role === "user").map(turnText).filter(Boolean);
   const last = users.at(-1) ?? "";
   const previous = users.at(-2);
   return last.length < SHORT_FOLLOW_UP_CHARS && previous ? `${previous}\n${last}` : last;

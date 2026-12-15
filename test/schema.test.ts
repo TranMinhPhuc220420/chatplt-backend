@@ -21,6 +21,16 @@ describe("ChatRequest", () => {
     expect(ChatRequest.safeParse({ messages }).success).toBe(false);
   });
 
+  test("rejects a last user message with neither text nor files", () => {
+    expect(ChatRequest.safeParse({ messages: [{ id: "1", role: "user", parts: [{ type: "text", text: "  " }] }] }).success).toBe(false);
+  });
+
+  test("a file-only user message becomes an [attached: …] turn", () => {
+    const file = (filename: string) => ({ type: "file", mediaType: "application/pdf", filename, url: "data:application/pdf;base64,AA==" });
+    const r = ChatRequest.parse({ messages: [user("q"), assistant("a"), { id: "3", role: "user", parts: [file("cv.pdf"), file("b.pdf")] }] });
+    expect(toTextTurns(r, 12).at(-1)).toEqual({ role: "user", text: "[attached: cv.pdf, b.pdf]" });
+  });
+
   test("rejects when the last message is not from the user", () => {
     expect(ChatRequest.safeParse({ messages: [user("q"), assistant("a")] }).success).toBe(false);
   });
