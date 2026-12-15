@@ -282,11 +282,19 @@ forward instead of mocking; otherwise keep the mock (local dev, e2e tests):
 
 - `MODEL_CLAUDE`, `MODEL_GEMINI`, `MODEL_GPT` (concrete ids, env vars) and
   `ENABLED_MODELS` (e.g. `gemini` or `gemini,claude`).
-- A request for a disabled alias **falls back to `DEFAULT_MODEL`** (my call:
-  `gemini`), and `messageMetadata.model` reports what was actually used.
-- Claude and GPT require paid API credit; Gemini has a free tier (rate-limited,
-  and on the free tier Google may use the data to improve its products). See
-  open question Q1.
+- A request for a disabled alias **falls back to `DEFAULT_MODEL`**, and `messageMetadata.model` reports what was actually used.
+- **Owner decision: phase 1 enables only `gemini` (free tier).**
+  `ENABLED_MODELS=gemini`, `DEFAULT_MODEL=gemini`. Claude/GPT provider code
+  is still built and unit-tested (with mock models) so enabling them later is
+  a config change plus an API key. Gemini free tier is rate-limited, and on
+  the free tier Google may use prompts to improve its products; the chat page
+  should not invite visitors to share personal data.
+- The UI does not display `messageMetadata.model`, so a silent fallback
+  would mislead a visitor who picked "Claude". My call: the frontend hides
+  disabled models from the picker via a build-time
+  `NEXT_PUBLIC_CHAT_MODELS=gemini` (filter on `chatModels` in
+  `src/lib/chat/models.ts`; a remembered disabled choice resets to the first
+  enabled model). The backend fallback stays as a safety net.
 - `maxOutputTokens` ~1,024; temperature ~0.3. Claude: system prompt marked for
   prompt caching.
 
@@ -378,7 +386,11 @@ Exact package versions and AI SDK v7 API names; Gemini embedding model id;
 token counting (approximate is fine); `RETRIEVAL_MIN_SCORE` tuning; log
 fields.
 
-## 12. Open questions for the owner
+## 12. Decisions log
 
-- **Q1 LLM budget**: enable only `gemini` (free tier) for now, or also
-  Claude/GPT with a small paid credit?
+- Scope C (about-me now, collections for B later).
+- Supabase Postgres + pgvector; Gemini embeddings.
+- Cloudflare TypeScript Worker behind a Service Binding (no GCP budget).
+- AI SDK provider packages as the per-provider layer.
+- Attachments read ephemerally.
+- Phase 1 LLM: Gemini free tier only; picker shows only enabled models.
