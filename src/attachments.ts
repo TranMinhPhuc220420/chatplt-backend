@@ -1,4 +1,4 @@
-import type { AttachmentText } from "./prompt";
+import type { AttachmentReason, AttachmentText } from "./prompt";
 import { isFilePart, type UIMessageLike } from "./schema";
 import { charsForTokens, estimateTokens } from "./tokens";
 
@@ -61,6 +61,12 @@ function truncate(text: string, tokens: number): { text: string; cut: boolean } 
  * only. Nothing is stored. Unreadable or oversized files come back with `text: null`
  * and a `note`, so the prompt can mention them without citing them.
  */
+/** Records why a file was skipped or cut ("truncated" keeps its text). */
+function skip(result: AttachmentText, reason: AttachmentReason, note: string): void {
+  result.reason = reason;
+  result.note = note;
+}
+
 export async function readAttachments(
   message: UIMessageLike,
   ai: MarkdownConverter,
@@ -80,21 +86,21 @@ export async function readAttachments(
     out.push(result);
 
     if (!TEXT_TYPES.has(mediaType) && !CONVERT_TYPES.has(mediaType)) {
-      result.note = "unsupported type";
+      skip(result, "unsupported_type", "unsupported type");
       continue;
     }
     const data = parseDataUrl(part.url);
     if (!data) {
-      result.note = "not an inline file";
+      skip(result, "not_inline", "not an inline file");
       continue;
     }
     const size = decodedSize(data);
     if (size > lim.perFileBytes) {
-      result.note = `larger than the ${lim.perFileBytes / MB} MB limit`;
+      skip(result, "too_large", `larger than the ${lim.perFileBytes / MB} MB limit`);
       continue;
     }
     if (bytesUsed + size > lim.totalBytes) {
-      result.note = `over the ${lim.totalBytes / MB} MB total limit`;
+      skip(result, "total_too_large", `over the ${lim.totalBytes / MB} MB total limit`);
       continue;
     }
     bytesUsed += size;
@@ -110,18 +116,18 @@ export async function readAttachments(
         text = converted.data;
       }
     } catch {
-      result.note = "conversion failed";
+      skip(result, "conversion_failed", "conversion failed");
       continue;
     }
 
     const remaining = lim.totalTokens - tokensUsed;
     if (remaining <= 0) {
-      result.note = "skipped: attachment text limit reached";
+      skip(result, "text_limit", "skipped: attachment text limit reached");
       continue;
     }
     const cut = truncate(text.trim(), Math.min(lim.perFileTokens, remaining));
     result.text = cut.text;
-    if (cut.cut) result.note = "truncated";
+    if (cut.cut) skip(result, "truncated", "truncated");
     tokensUsed += estimateTokens(cut.text);
   }
   return out;

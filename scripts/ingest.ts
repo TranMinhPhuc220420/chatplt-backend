@@ -62,10 +62,27 @@ async function embedWithRetry(texts: string[], opts: IngestOptions): Promise<num
   }
 }
 
+/** Refuses to mix vectors from another model or size into a collection's index. */
+async function assertEmbeddingSettings(opts: IngestOptions): Promise<void> {
+  const rows = await callRpc<{ embedding_model: string; embedding_dims: number }[] | null>(opts.db, "get_collection", {
+    p_collection_slug: opts.collection,
+  });
+  const info = rows?.[0];
+  if (!info) throw new Error(`collection "${opts.collection}" does not exist; apply the migrations first`);
+  const { model, dims } = opts.embedOptions;
+  if (info.embedding_model !== model || info.embedding_dims !== dims) {
+    throw new Error(
+      `embedding settings ${model}/${dims} differ from collection "${opts.collection}" (${info.embedding_model}/${info.embedding_dims}); ` +
+        "set EMBEDDING_MODEL/EMBEDDING_DIMS to match, or rebuild the collection",
+    );
+  }
+}
+
 /** Indexes `blog/*.mdx` and `projects/*.mdx` into a collection. Unchanged documents are skipped. */
 export async function runIngest(opts: IngestOptions): Promise<IngestResult> {
   const log = opts.log ?? console.log;
   const batchSize = Math.min(opts.batchSize ?? MAX_BATCH, MAX_BATCH);
+  await assertEmbeddingSettings(opts);
   const titles = await loadTitles(opts.contentDir);
   const existing = new Map(
     (await callRpc<{ source_key: string; content_hash: string }[] | null>(opts.db, "list_document_hashes", { p_collection_slug: opts.collection }) ?? []).map(

@@ -34,6 +34,11 @@ describe("buildRetrievalQuery", () => {
     expect(buildRetrievalQuery(req)).toBe("[attached: cv.pdf]");
   });
 
+  test("a full Japanese question under 40 characters is used alone", () => {
+    const req = ChatRequest.parse({ locale: "ja", messages: [user("Cloud Runのコールドスタート対策は?"), assistant("…"), user("このサイトの作者はどんな技術を使っていますか")] });
+    expect(buildRetrievalQuery(req)).toBe("このサイトの作者はどんな技術を使っていますか");
+  });
+
   test("a long question is used alone", () => {
     const q = "How did the support copilot handle Japanese keyword search?";
     const req = ChatRequest.parse({ messages: [user("earlier question"), assistant("…"), user(q)] });

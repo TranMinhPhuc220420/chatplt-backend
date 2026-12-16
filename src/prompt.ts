@@ -13,9 +13,20 @@ export interface AttachmentText {
   mediaType: string;
   /** Extracted text, or null when the file was skipped or unreadable. */
   text: string | null;
-  /** Why the file was skipped or cut. */
+  /** Why the file was skipped or cut, for the model (English prose). */
   note?: string;
+  /** The same as a stable code, for the UI to translate. */
+  reason?: AttachmentReason;
 }
+
+export type AttachmentReason =
+  | "unsupported_type"
+  | "not_inline"
+  | "too_large"
+  | "total_too_large"
+  | "conversion_failed"
+  | "text_limit"
+  | "truncated";
 
 const INSTRUCTIONS = {
   en: `You are the assistant on a developer's portfolio website. Visitors ask about the site owner's work, case studies, blog posts and skills.

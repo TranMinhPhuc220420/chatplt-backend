@@ -3,7 +3,7 @@
 RAG chat backend for the [chatplt](https://github.com/TranMinhPhuc220420/chatplt) portfolio. It answers
 questions about the site owner from the site's own blog posts and case studies, and streams the
 [AI SDK UI message stream](https://ai-sdk.dev/docs/ai-sdk-ui/stream-protocol) the frontend already renders
-(text, `source-url` citations, a `data-retrieval` status part).
+(text, `source-url` citations, a `data-retrieval` status part, and a `data-attachments` part listing files it skipped or cut).
 
 It is a TypeScript **Cloudflare Worker** with no public URL. The frontend Worker calls it through a
 [Service Binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/).
@@ -31,6 +31,8 @@ Design: [`docs/superpowers/specs/2026-12-15-rag-chat-backend-design.md`](docs/su
 | GET    | `/healthz` | `ok` |
 | POST   | `/chat`    | Body `{ messages, model?, locale? }` (AI SDK `UIMessage[]`). Pass the visitor IP in `x-client-ip`. |
 
+Files the answer could not use come back as `{ type: "data-attachments", data: { files: [{ filename, reason }] } }`, with `reason` one of `unsupported_type`, `not_inline`, `too_large` (over 2 MB), `total_too_large` (over 4 MB in all), `conversion_failed`, `text_limit`, `truncated`.
+
 Errors before streaming are JSON `{ "error": code }` with codes `bad_request` (400), `payload_too_large` (413),
 `rate_limited` (429), `internal_error` (500). Errors during the stream are an `error` part carrying
 `provider_error`, `aborted` or `internal_error`. Exception text is never sent to the client.
@@ -51,6 +53,7 @@ Apply the migrations in order (`supabase db push`, or paste each file into the S
 - `supabase/migrations/0002_functions.sql`: `match_chunks`, `hit_rate_limit`, write RPCs
 - `supabase/migrations/0003_list_document_hashes.sql`: used by ingest to skip unchanged posts
 - `supabase/migrations/0004_guard_empty_prune.sql`: refuses to prune when ingest found nothing (a wrong `--content-dir`)
+- `supabase/migrations/0005_rate_limits_and_collection_info.sql`: `hit_rate_limits` (all windows in one call) and `get_collection` (ingest checks the embedding model and size match the index)
 
 Every function is executable by `service_role` only. RLS is on with no policies, so the anon key reads nothing.
 

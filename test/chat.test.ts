@@ -11,10 +11,10 @@ type Event = Record<string, unknown> & { type: string };
 const SECRET_ERROR = "sk-secret-detail-xyz";
 
 function textModel(text = "Hello [1]") {
-  const calls: { prompt: unknown }[] = [];
+  const calls: { prompt: unknown; maxOutputTokens?: number }[] = [];
   const model = new MockLanguageModelV4({
     doStream: async (options) => {
-      calls.push({ prompt: options.prompt });
+      calls.push({ prompt: options.prompt, maxOutputTokens: options.maxOutputTokens });
       return {
         stream: simulateReadableStream({
           chunks: [
@@ -53,7 +53,7 @@ const rows = [
 function deps(over: Partial<ChatDeps> & { matchRows?: unknown[]; allow?: boolean; model?: LanguageModel } = {}) {
   const { model } = over.model ? { model: over.model } : textModel();
   const rpc = vi.fn(async (fn: string, _args: Record<string, unknown>) => {
-    if (fn === "hit_rate_limit") return { data: over.allow ?? true, error: null };
+    if (fn === "hit_rate_limits") return { data: over.allow ?? true, error: null };
     if (fn === "match_chunks") return { data: over.matchRows ?? rows, error: null };
     return { data: null, error: { message: "unknown rpc" } };
   });
@@ -176,6 +176,41 @@ describe("POST /chat", () => {
     expect(prompt).toContain("CV-BODY");
   });
 
+  test("files that were skipped or cut are reported in a data-attachments part", async () => {
+    const { deps: d } = deps();
+    const file = (name: string, bytes: number, mediaType = "text/plain") => ({
+      type: "file",
+      mediaType,
+      filename: name,
+      url: `data:${mediaType};base64,${Buffer.alloc(bytes, 97).toString("base64")}`,
+    });
+    const body = { messages: [user("look at these", [file("ok.txt", 10), file("big.txt", 2.5 * 1024 * 1024), file("pic.png", 10, "image/png")])] };
+    const evs = await events(await handleChat(chatRequest(body), testEnv({ AI: { toMarkdown: vi.fn() } as unknown as Ai }), d));
+    expect(ofType(evs, "data-attachments")).toEqual([
+      {
+        type: "data-attachments",
+        id: "attachments",
+        data: { files: [{ filename: "big.txt", reason: "too_large" }, { filename: "pic.png", reason: "unsupported_type" }] },
+      },
+    ]);
+  });
+
+  test("no data-attachments part when every file was read whole", async () => {
+    const { deps: d } = deps();
+    const body = { messages: [user("look", [{ type: "file", mediaType: "text/plain", filename: "a.txt", url: "data:text/plain;base64,aGk=" }])] };
+    const evs = await events(await handleChat(chatRequest(body), testEnv({ AI: { toMarkdown: vi.fn() } as unknown as Ai }), d));
+    expect(ofType(evs, "data-attachments")).toEqual([]);
+  });
+
+  test("Japanese answers get a larger output budget than English", async () => {
+    const en = textModel();
+    await events(await handleChat(chatRequest({ messages: [user("What did you build?")] }), testEnv(), deps({ model: en.model }).deps));
+    const ja = textModel();
+    await events(await handleChat(chatRequest({ locale: "ja", messages: [user("何を作りましたか?")] }), testEnv(), deps({ model: ja.model }).deps));
+    expect(en.calls[0]!.maxOutputTokens).toBe(1024);
+    expect(ja.calls[0]!.maxOutputTokens).toBe(1536);
+  });
+
   test("a short Japanese follow-up embeds both questions and searches ja", async () => {
     const { deps: d, embed, rpc } = deps();
     const body = { locale: "ja", messages: [user("Cloud Runのコールドスタート対策は?"), assistant("…"), user("それは?")] };
@@ -204,7 +239,7 @@ describe("POST /chat", () => {
   });
 
   test("a database failure ends the stream with internal_error", async () => {
-    const rpc = vi.fn(async (fn: string) => (fn === "hit_rate_limit" ? { data: true, error: null } : { data: null, error: { message: SECRET_ERROR } }));
+    const rpc = vi.fn(async (fn: string) => (fn === "hit_rate_limits" ? { data: true, error: null } : { data: null, error: { message: SECRET_ERROR } }));
     const { deps: d } = deps({ db: { rpc } as Db });
     const res = await handleChat(chatRequest({ messages: [user("hello, tell me about you")] }), testEnv(), d);
     const raw = await res.clone().text();

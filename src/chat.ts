@@ -19,7 +19,8 @@ import { ChatRequest, lastUserMessage, toTextTurns } from "./schema";
 
 export const MAX_BODY_BYTES = 12 * 1024 * 1024;
 const HISTORY_TURNS = 12;
-const MAX_OUTPUT_TOKENS = 1024;
+// Japanese uses roughly one token per character, so the same answer needs a larger budget.
+const MAX_OUTPUT_TOKENS = { en: 1024, ja: 1536 } as const;
 const TEMPERATURE = 0.3;
 
 export type ErrorCode = "bad_request" | "payload_too_large" | "rate_limited" | "internal_error" | "provider_error" | "aborted";
@@ -118,6 +119,10 @@ export async function handleChat(request: Request, env: Env, overrides: Partial<
         writer.write({ type: "source-document", sourceId: f.sourceId, mediaType: f.mediaType, title: f.filename, filename: f.filename });
       }
 
+      // Tell the UI which files the answer could not use (or used only in part), with a code it can translate.
+      const issues = files.filter((f) => f.reason).map((f) => ({ filename: f.filename, reason: f.reason }));
+      if (issues.length) writer.write({ type: "data-attachments", id: "attachments", data: { files: issues } });
+
       stats.sources = docs.length;
       stats.files = readable.length;
       stats.topScore = docs[0]?.score ?? 0;
@@ -131,7 +136,7 @@ export async function handleChat(request: Request, env: Env, overrides: Partial<
         model: resolved.model,
         system: buildSystemPrompt(req.locale, docs, files),
         messages: toTextTurns(req, HISTORY_TURNS).map((t) => ({ role: t.role, content: t.text })),
-        maxOutputTokens: MAX_OUTPUT_TOKENS,
+        maxOutputTokens: MAX_OUTPUT_TOKENS[req.locale],
         temperature: TEMPERATURE,
         maxRetries: 1,
         abortSignal: signal,

@@ -20,10 +20,12 @@ afterEach(async () => {
 });
 
 /** In-memory stand-in for the three ingest RPCs. */
-function memoryDb() {
+function memoryDb(collection: { embedding_model: string; embedding_dims: number } | null = { embedding_model: "gemini-embedding-001", embedding_dims: 768 }) {
   const docs = new Map<string, { hash: string; title: string; url: string; locale: string; chunks: { ord: number; heading: string | null; content: string; embedding: number[] }[] }>();
   const rpc = vi.fn(async (fn: string, args: Record<string, unknown>) => {
     switch (fn) {
+      case "get_collection":
+        return { data: collection && args.p_collection_slug === "about-me" ? [collection] : [], error: null };
       case "list_document_hashes":
         return { data: [...docs].map(([source_key, d]) => ({ source_key, content_hash: d.hash })), error: null };
       case "replace_document_chunks":
@@ -98,6 +100,18 @@ describe("runIngest", () => {
     expect(docs.size).toBe(3);
   });
 
+  test("an embedding model or size that differs from the collection's stops before embedding", async () => {
+    const { db } = memoryDb({ embedding_model: "gemini-embedding-001", embedding_dims: 1536 });
+    const embed = fakeEmbed();
+    await expect(runIngest({ ...base, contentDir, db, embed, log: () => {} })).rejects.toThrow(/embedding.*1536/);
+    expect(embed).not.toHaveBeenCalled();
+  });
+
+  test("an unknown collection fails", async () => {
+    const { db } = memoryDb(null);
+    await expect(runIngest({ ...base, contentDir, db, embed: fakeEmbed(), log: () => {} })).rejects.toThrow(/collection "about-me"/);
+  });
+
   test("a removed file is deleted from the index", async () => {
     const { db, docs, rpc } = memoryDb();
     await runIngest({ ...base, contentDir, db, embed: fakeEmbed(), log: () => {} });
@@ -144,6 +158,6 @@ describe("runIngest", () => {
     const result = await runIngest({ ...base, contentDir, db, embed, log: () => {}, dryRun: true });
     expect(result).toEqual({ indexed: 3, skipped: 0, deleted: 0 });
     expect(embed).not.toHaveBeenCalled();
-    expect(rpc.mock.calls.map(([fn]) => fn)).toEqual(["list_document_hashes"]);
+    expect(rpc.mock.calls.map(([fn]) => fn)).toEqual(["get_collection", "list_document_hashes"]);
   });
 });
