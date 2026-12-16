@@ -23,6 +23,9 @@ export interface Env {
   RL_SALT: string;
 }
 
+/** `chunks.embedding` is `vector(768)` (migration 0001). Another size needs a schema migration. */
+export const SCHEMA_EMBEDDING_DIMS = 768;
+
 export const MODEL_ALIASES = ["claude", "gemini", "gpt"] as const;
 export type ModelAlias = (typeof MODEL_ALIASES)[number];
 
@@ -73,6 +76,8 @@ export function readConfig(env: Env): Config {
     .filter(isModelAlias);
   const defaultModel = required(env, "DEFAULT_MODEL");
   if (!isModelAlias(defaultModel) || !enabledModels.includes(defaultModel)) throw new Error("config: DEFAULT_MODEL");
+  const embeddingDims = number(env, "EMBEDDING_DIMS");
+  if (embeddingDims !== SCHEMA_EMBEDDING_DIMS) throw new Error("config: EMBEDDING_DIMS");
 
   return {
     supabaseUrl: required(env, "SUPABASE_URL"),
@@ -86,7 +91,7 @@ export function readConfig(env: Env): Config {
     enabledModels,
     defaultModel,
     embeddingModel: required(env, "EMBEDDING_MODEL"),
-    embeddingDims: number(env, "EMBEDDING_DIMS"),
+    embeddingDims,
     siteUrl: required(env, "SITE_URL").replace(/\/+$/, ""),
     collectionSlug: required(env, "COLLECTION_SLUG"),
     retrievalTopK: number(env, "RETRIEVAL_TOP_K"),

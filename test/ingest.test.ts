@@ -19,11 +19,13 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-/** In-memory stand-in for the three ingest RPCs. */
-function memoryDb() {
+/** In-memory stand-in for the ingest RPCs. */
+function memoryDb(collection: { embedding_model: string; embedding_dims: number } | null = { embedding_model: "gemini-embedding-001", embedding_dims: 768 }) {
   const docs = new Map<string, { hash: string; title: string; url: string; locale: string; chunks: { ord: number; heading: string | null; content: string; embedding: number[] }[] }>();
   const rpc = vi.fn(async (fn: string, args: Record<string, unknown>) => {
     switch (fn) {
+      case "collection_embedding":
+        return { data: collection ? [collection] : [], error: null };
       case "list_document_hashes":
         return { data: [...docs].map(([source_key, d]) => ({ source_key, content_hash: d.hash })), error: null };
       case "replace_document_chunks":
@@ -144,6 +146,31 @@ describe("runIngest", () => {
     const result = await runIngest({ ...base, contentDir, db, embed, log: () => {}, dryRun: true });
     expect(result).toEqual({ indexed: 3, skipped: 0, deleted: 0 });
     expect(embed).not.toHaveBeenCalled();
-    expect(rpc.mock.calls.map(([fn]) => fn)).toEqual(["list_document_hashes"]);
+    expect(rpc.mock.calls.map(([fn]) => fn)).toEqual(["collection_embedding", "list_document_hashes"]);
+  });
+
+  test("refuses before embedding when the collection was built with another model", async () => {
+    const { db, rpc } = memoryDb({ embedding_model: "text-embedding-3-small", embedding_dims: 768 });
+    const embed = fakeEmbed();
+    await expect(runIngest({ ...base, contentDir, db, embed })).rejects.toThrow(/text-embedding-3-small\/768.*gemini-embedding-001\/768/);
+    expect(embed).not.toHaveBeenCalled();
+    expect(rpc.mock.calls.map(([fn]) => fn)).toEqual(["collection_embedding"]);
+  });
+
+  test("refuses an EMBEDDING_DIMS other than the vector(768) schema, without calling the database", async () => {
+    const { db, rpc } = memoryDb();
+    const embed = fakeEmbed();
+    await expect(runIngest({ ...base, embedOptions: { ...embedOptions, dims: 1536 }, contentDir, db, embed })).rejects.toThrow(/vector\(768\)/);
+    expect(rpc).not.toHaveBeenCalled();
+  });
+
+  test("refuses an unknown collection", async () => {
+    const { db } = memoryDb(null);
+    await expect(runIngest({ ...base, contentDir, db, embed: fakeEmbed() })).rejects.toThrow(/unknown collection about-me/);
+  });
+
+  test("dry run checks the collection too", async () => {
+    const { db } = memoryDb({ embedding_model: "gemini-embedding-001", embedding_dims: 1536 });
+    await expect(runIngest({ ...base, contentDir, db, embed: fakeEmbed(), dryRun: true })).rejects.toThrow(/must match/);
   });
 });

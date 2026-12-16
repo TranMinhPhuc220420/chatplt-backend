@@ -1,4 +1,4 @@
-import type { AttachmentText } from "./prompt";
+import type { AttachmentSkipReason, AttachmentText } from "./prompt";
 import { isFilePart, type UIMessageLike } from "./schema";
 import { charsForTokens, estimateTokens } from "./tokens";
 
@@ -56,10 +56,21 @@ function truncate(text: string, tokens: number): { text: string; cut: boolean } 
   return { text: text.slice(0, Math.max(0, charsForTokens(text, tokens) - TRUNCATED.length)) + TRUNCATED, cut: true };
 }
 
+function skip(result: AttachmentText, reason: AttachmentSkipReason, note: string): void {
+  result.skipReason = reason;
+  result.note = note;
+}
+
+/** Files that were not read, with a machine-readable reason, for the `data-attachments` part. */
+export function skippedAttachments(files: AttachmentText[]): { filename: string; mediaType: string; reason: AttachmentSkipReason }[] {
+  return files.flatMap((f) => (f.text === null && f.skipReason ? [{ filename: f.filename, mediaType: f.mediaType, reason: f.skipReason }] : []));
+}
+
 /**
  * Reads the files attached to one message (the latest user message) for this turn
- * only. Nothing is stored. Unreadable or oversized files come back with `text: null`
- * and a `note`, so the prompt can mention them without citing them.
+ * only. Nothing is stored. Unreadable or oversized files come back with `text: null`,
+ * a `note` (so the prompt can mention them without citing them) and a `skipReason`
+ * (for the client).
  */
 export async function readAttachments(
   message: UIMessageLike,
@@ -80,21 +91,21 @@ export async function readAttachments(
     out.push(result);
 
     if (!TEXT_TYPES.has(mediaType) && !CONVERT_TYPES.has(mediaType)) {
-      result.note = "unsupported type";
+      skip(result, "unsupported_type", "unsupported type");
       continue;
     }
     const data = parseDataUrl(part.url);
     if (!data) {
-      result.note = "not an inline file";
+      skip(result, "not_inline", "not an inline file");
       continue;
     }
     const size = decodedSize(data);
     if (size > lim.perFileBytes) {
-      result.note = `larger than the ${lim.perFileBytes / MB} MB limit`;
+      skip(result, "too_large", `larger than the ${lim.perFileBytes / MB} MB limit`);
       continue;
     }
     if (bytesUsed + size > lim.totalBytes) {
-      result.note = `over the ${lim.totalBytes / MB} MB total limit`;
+      skip(result, "total_too_large", `over the ${lim.totalBytes / MB} MB total limit`);
       continue;
     }
     bytesUsed += size;
@@ -110,13 +121,13 @@ export async function readAttachments(
         text = converted.data;
       }
     } catch {
-      result.note = "conversion failed";
+      skip(result, "unreadable", "conversion failed");
       continue;
     }
 
     const remaining = lim.totalTokens - tokensUsed;
     if (remaining <= 0) {
-      result.note = "skipped: attachment text limit reached";
+      skip(result, "text_limit", "skipped: attachment text limit reached");
       continue;
     }
     const cut = truncate(text.trim(), Math.min(lim.perFileTokens, remaining));

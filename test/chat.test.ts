@@ -11,10 +11,10 @@ type Event = Record<string, unknown> & { type: string };
 const SECRET_ERROR = "sk-secret-detail-xyz";
 
 function textModel(text = "Hello [1]") {
-  const calls: { prompt: unknown }[] = [];
+  const calls: { prompt: unknown; maxOutputTokens: number | undefined }[] = [];
   const model = new MockLanguageModelV4({
     doStream: async (options) => {
-      calls.push({ prompt: options.prompt });
+      calls.push({ prompt: options.prompt, maxOutputTokens: options.maxOutputTokens });
       return {
         stream: simulateReadableStream({
           chunks: [
@@ -50,10 +50,10 @@ const rows = [
   { document_id: "b", title: "RAG", url: "/en/blog/rag", heading: null, content: "hybrid search", score: 0.8 },
 ];
 
-function deps(over: Partial<ChatDeps> & { matchRows?: unknown[]; allow?: boolean; model?: LanguageModel } = {}) {
+function deps(over: Partial<ChatDeps> & { matchRows?: unknown[]; limit?: string; model?: LanguageModel } = {}) {
   const { model } = over.model ? { model: over.model } : textModel();
   const rpc = vi.fn(async (fn: string, _args: Record<string, unknown>) => {
-    if (fn === "hit_rate_limit") return { data: over.allow ?? true, error: null };
+    if (fn === "hit_rate_limits") return { data: over.limit ?? "ok", error: null };
     if (fn === "match_chunks") return { data: over.matchRows ?? rows, error: null };
     return { data: null, error: { message: "unknown rpc" } };
   });
@@ -204,22 +204,79 @@ describe("POST /chat", () => {
   });
 
   test("a database failure ends the stream with internal_error", async () => {
-    const rpc = vi.fn(async (fn: string) => (fn === "hit_rate_limit" ? { data: true, error: null } : { data: null, error: { message: SECRET_ERROR } }));
+    const rpc = vi.fn(async (fn: string) => (fn === "hit_rate_limits" ? { data: "ok", error: null } : { data: null, error: { message: SECRET_ERROR } }));
     const { deps: d } = deps({ db: { rpc } as Db });
-    const res = await handleChat(chatRequest({ messages: [user("hello, tell me about you")] }), testEnv(), d);
-    const raw = await res.clone().text();
-    expect(ofType(await events(res), "error").map((e) => e.errorText)).toEqual(["internal_error"]);
-    expect(raw).not.toContain(SECRET_ERROR);
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const res = await handleChat(chatRequest({ messages: [user("hello, tell me about you")] }), testEnv(), d);
+      const raw = await res.clone().text();
+      expect(ofType(await events(res), "error").map((e) => e.errorText)).toEqual(["internal_error"]);
+      expect(raw).not.toContain(SECRET_ERROR);
+      // The real cause (e.g. an embedding model mismatch raised by match_chunks) is logged server-side.
+      expect(JSON.stringify(consoleError.mock.calls)).toContain(SECRET_ERROR);
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 
-  test("rate limited: 429 JSON, no embedding or model call", async () => {
+  test("rate limited: 429 JSON, no embedding or model call, the window is logged", async () => {
     const { model, calls } = textModel();
-    const { deps: d, embed } = deps({ allow: false, model });
+    const log = vi.fn();
+    const { deps: d, embed, rpc } = deps({ limit: "ip_day", model, log });
     const res = await handleChat(chatRequest({ messages: [user("hi")] }), testEnv(), d);
     expect(res.status).toBe(429);
     expect(await res.json()).toEqual({ error: "rate_limited" });
     expect(embed).not.toHaveBeenCalled();
     expect(calls).toHaveLength(0);
+    expect(rpc.mock.calls.filter(([fn]) => fn === "hit_rate_limits")).toHaveLength(1);
+    expect(log).toHaveBeenCalledWith({ event: "rate_limited", window: "ip_day" });
+  });
+
+  test("maxOutputTokens follows the locale", async () => {
+    const en = textModel();
+    await events(await handleChat(chatRequest({ messages: [user("hello, tell me about you")] }), testEnv(), deps({ model: en.model }).deps));
+    expect(en.calls[0]!.maxOutputTokens).toBe(1024);
+    const ja = textModel();
+    await events(await handleChat(chatRequest({ locale: "ja", messages: [user("あなたの仕事について教えてください")] }), testEnv(), deps({ model: ja.model }).deps));
+    expect(ja.calls[0]!.maxOutputTokens).toBe(1536);
+  });
+
+  test("skipped files are listed in a data-attachments part with their reason", async () => {
+    const { deps: d } = deps();
+    const big = `data:application/pdf;base64,${Buffer.alloc(3 * 1024 * 1024, 1).toString("base64")}`;
+    const body = {
+      messages: [
+        user("what is in these?", [
+          { type: "file", mediaType: "text/plain", filename: "ok.txt", url: `data:text/plain;base64,${Buffer.from("fine").toString("base64")}` },
+          { type: "file", mediaType: "application/pdf", filename: "big.pdf", url: big },
+          { type: "file", mediaType: "text/plain", filename: "remote.txt", url: "https://x.test/remote.txt" },
+        ]),
+      ],
+    };
+    const evs = await events(await handleChat(chatRequest(body), testEnv({ AI: { toMarkdown: vi.fn() } as unknown as Ai }), d));
+    expect(ofType(evs, "data-attachments")).toEqual([
+      {
+        type: "data-attachments",
+        id: "attachments",
+        data: {
+          skipped: [
+            { filename: "big.pdf", mediaType: "application/pdf", reason: "too_large" },
+            { filename: "remote.txt", mediaType: "text/plain", reason: "not_inline" },
+          ],
+        },
+      },
+    ]);
+    const t = types(evs);
+    // Sent with the sources, before the answer.
+    expect(t.indexOf("data-attachments")).toBeGreaterThan(t.indexOf("source-document"));
+    expect(t.indexOf("data-attachments")).toBeLessThan(t.indexOf("text-start"));
+    expect(ofType(evs, "source-document").map((e) => e.filename)).toEqual(["ok.txt"]);
+  });
+
+  test("no data-attachments part when every file was read or none was sent", async () => {
+    const { deps: d } = deps();
+    const evs = await events(await handleChat(chatRequest({ messages: [user("hello, tell me about you")] }), testEnv(), d));
+    expect(ofType(evs, "data-attachments")).toHaveLength(0);
   });
 
   test("invalid JSON and invalid bodies are 400", async () => {

@@ -3,7 +3,8 @@
 RAG chat backend for the [chatplt](https://github.com/TranMinhPhuc220420/chatplt) portfolio. It answers
 questions about the site owner from the site's own blog posts and case studies, and streams the
 [AI SDK UI message stream](https://ai-sdk.dev/docs/ai-sdk-ui/stream-protocol) the frontend already renders
-(text, `source-url` citations, a `data-retrieval` status part).
+(text, `source-url` citations, a `data-retrieval` status part, and a `data-attachments` part listing
+files it could not read).
 
 It is a TypeScript **Cloudflare Worker** with no public URL. The frontend Worker calls it through a
 [Service Binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/service-bindings/).
@@ -33,7 +34,23 @@ Design: [`docs/superpowers/specs/2026-12-15-rag-chat-backend-design.md`](docs/su
 
 Errors before streaming are JSON `{ "error": code }` with codes `bad_request` (400), `payload_too_large` (413),
 `rate_limited` (429), `internal_error` (500). Errors during the stream are an `error` part carrying
-`provider_error`, `aborted` or `internal_error`. Exception text is never sent to the client.
+`provider_error`, `aborted` or `internal_error`. Exception text is never sent to the client; it is logged
+(`console.error`) for Workers Logs.
+
+When attached files were skipped, the stream carries, before the answer:
+
+```json
+{ "type": "data-attachments", "id": "attachments",
+  "data": { "skipped": [{ "filename": "big.pdf", "mediaType": "application/pdf", "reason": "too_large" }] } }
+```
+
+`reason` is one of `too_large` (over 2 MB), `total_too_large` (over 4 MB for the message), `unsupported_type`,
+`not_inline` (not a `data:` URL), `unreadable` (conversion failed) or `text_limit` (the message's text budget
+was used by earlier files).
+
+The Stop button cancels the backend's work: the frontend aborts its Service Binding fetch, and
+`request.signal` (on by default from `compatibility_date` 2026-11-17) aborts the embedding call and the
+LLM stream.
 
 ## Setup
 
@@ -51,6 +68,10 @@ Apply the migrations in order (`supabase db push`, or paste each file into the S
 - `supabase/migrations/0002_functions.sql`: `match_chunks`, `hit_rate_limit`, write RPCs
 - `supabase/migrations/0003_list_document_hashes.sql`: used by ingest to skip unchanged posts
 - `supabase/migrations/0004_guard_empty_prune.sql`: refuses to prune when ingest found nothing (a wrong `--content-dir`)
+- `supabase/migrations/0005_rate_limits_and_embedding_guard.sql`: `hit_rate_limits` (every window in one
+  atomic call; a request refused by an IP window is not counted globally), and `match_chunks` /
+  `collection_embedding` refuse a query or an ingest whose embedding model or size differs from the
+  `collections` row. Apply it **before** deploying the Worker that calls it; older Workers keep working.
 
 Every function is executable by `service_role` only. RLS is on with no policies, so the anon key reads nothing.
 
@@ -103,9 +124,11 @@ Non-secret settings live in `wrangler.jsonc` `vars`:
 |-----|---------|---------|
 | `ENABLED_MODELS` / `DEFAULT_MODEL` | `gemini` | Comma list of `claude,gemini,gpt`; requests for a disabled model fall back to the default |
 | `MODEL_GEMINI` / `MODEL_CLAUDE` / `MODEL_GPT` | see file | Provider model ids |
-| `EMBEDDING_MODEL` / `EMBEDDING_DIMS` | `gemini-embedding-001` / `768` | Must match the indexed data |
+| `EMBEDDING_MODEL` / `EMBEDDING_DIMS` | `gemini-embedding-001` / `768` | Must match the `collections` row and the ingest `.env`. `EMBEDDING_DIMS` must be `768` (`chunks.embedding` is `vector(768)`); the Worker, the database and the ingest script all refuse a mismatch |
 | `RETRIEVAL_TOP_K` / `RETRIEVAL_MIN_SCORE` | `8` / `0.5` | Chunks fetched / cosine similarity floor |
-| `RL_IP_10M` / `RL_IP_DAY` / `RL_GLOBAL_DAY` | `10` / `50` / `500` | Rate limits (IP kept only as salted SHA-256) |
+| `RL_IP_10M` / `RL_IP_DAY` / `RL_GLOBAL_DAY` | `10` / `50` / `500` | Rate limits, UTC windows (IP kept only as salted SHA-256). Refusals are logged as `{"event":"rate_limited","window":…}` |
+
+Answers are capped at 1024 output tokens in English and 1536 in Japanese (about one token per character).
 
 ### Enabling Claude or GPT later
 
