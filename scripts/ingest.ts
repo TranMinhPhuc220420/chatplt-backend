@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import { createClient } from "@supabase/supabase-js";
 import { callRpc, type Db } from "../src/db";
 import { EmbedError, embedTexts, type EmbedOptions } from "../src/embed";
+import { SCHEMA_EMBEDDING_DIMS } from "../src/env";
 import { chunkSections, cleanMdx, parseContentPath } from "./mdx";
 import { loadTitles } from "./titles";
 
@@ -62,10 +63,35 @@ async function embedWithRetry(texts: string[], opts: IngestOptions): Promise<num
   }
 }
 
+/**
+ * The collection row records the model and size its vectors were made with, and the
+ * Worker embeds queries with its own EMBEDDING_MODEL/DIMS. Vectors from another model
+ * would be stored without error and only make every search return nonsense, so refuse
+ * before embedding anything.
+ */
+async function checkCollectionEmbedding(opts: IngestOptions): Promise<void> {
+  const { model, dims } = opts.embedOptions;
+  if (dims !== SCHEMA_EMBEDDING_DIMS) {
+    throw new Error(`EMBEDDING_DIMS is ${dims}, but chunks.embedding is vector(${SCHEMA_EMBEDDING_DIMS}); changing it needs a schema migration`);
+  }
+  const rows = await callRpc<{ embedding_model: string; embedding_dims: number }[] | null>(opts.db, "collection_embedding", {
+    p_collection_slug: opts.collection,
+  });
+  const row = rows?.[0];
+  if (!row) throw new Error(`unknown collection ${opts.collection}`);
+  if (row.embedding_model !== model || row.embedding_dims !== dims) {
+    throw new Error(
+      `collection ${opts.collection} uses ${row.embedding_model}/${row.embedding_dims}, but EMBEDDING_MODEL/EMBEDDING_DIMS are ${model}/${dims}; ` +
+        "they must match the Worker's wrangler.jsonc vars and the collections row",
+    );
+  }
+}
+
 /** Indexes `blog/*.mdx` and `projects/*.mdx` into a collection. Unchanged documents are skipped. */
 export async function runIngest(opts: IngestOptions): Promise<IngestResult> {
   const log = opts.log ?? console.log;
   const batchSize = Math.min(opts.batchSize ?? MAX_BATCH, MAX_BATCH);
+  await checkCollectionEmbedding(opts);
   const titles = await loadTitles(opts.contentDir);
   const existing = new Map(
     (await callRpc<{ source_key: string; content_hash: string }[] | null>(opts.db, "list_document_hashes", { p_collection_slug: opts.collection }) ?? []).map(

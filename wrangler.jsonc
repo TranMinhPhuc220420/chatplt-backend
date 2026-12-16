@@ -18,7 +18,7 @@
     "DEFAULT_MODEL": "gemini",
     "EMBEDDING_MODEL": "gemini-embedding-001",
     "EMBEDDING_DIMS": "768",
-    "SITE_URL": "https://yourname.dev",
+    "SITE_URL": "https://chatplt.dev-minhphuc.workers.dev",
     "COLLECTION_SLUG": "about-me",
     "RETRIEVAL_TOP_K": "8",
     "RETRIEVAL_MIN_SCORE": "0.5",

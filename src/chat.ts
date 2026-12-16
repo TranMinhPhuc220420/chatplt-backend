@@ -7,7 +7,7 @@ import {
   toUIMessageStream,
   type LanguageModelUsage,
 } from "ai";
-import { readAttachments, type MarkdownConverter } from "./attachments";
+import { readAttachments, skippedAttachments, type MarkdownConverter } from "./attachments";
 import { createDb, type Db } from "./db";
 import { EmbedError, embedTexts } from "./embed";
 import { readConfig, type Config, type Env } from "./env";
@@ -19,7 +19,8 @@ import { ChatRequest, lastUserMessage, toTextTurns } from "./schema";
 
 export const MAX_BODY_BYTES = 12 * 1024 * 1024;
 const HISTORY_TURNS = 12;
-const MAX_OUTPUT_TOKENS = 1024;
+// Japanese needs about one token per character, so the same answer costs more tokens.
+export const MAX_OUTPUT_TOKENS = { en: 1024, ja: 1536 } as const;
 const TEMPERATURE = 0.3;
 
 export type ErrorCode = "bad_request" | "payload_too_large" | "rate_limited" | "internal_error" | "provider_error" | "aborted";
@@ -53,6 +54,13 @@ export function errorCode(error: unknown, signal?: AbortSignal): ErrorCode {
   if (error instanceof EmbedError) return error.status === 429 || error.status >= 500 ? "provider_error" : "internal_error";
   if (APICallError.isInstance(error) || RetryError.isInstance(error)) return "provider_error";
   return "internal_error";
+}
+
+/** Like `errorCode`, and logs the real error server-side (the client only gets the code). */
+function reportError(error: unknown, signal: AbortSignal): ErrorCode {
+  const code = errorCode(error, signal);
+  if (code !== "aborted") console.error(`[chat] stream failed (${code}):`, error instanceof Error ? error.message : error);
+  return code;
 }
 
 function clientIp(request: Request): string {
@@ -92,7 +100,11 @@ export async function handleChat(request: Request, env: Env, overrides: Partial<
   }
 
   try {
-    if (!(await checkRateLimits(db, clientIp(request), config, deps.now()))) return jsonError("rate_limited", 429);
+    const limit = await checkRateLimits(db, clientIp(request), config, deps.now());
+    if (limit !== "ok") {
+      deps.log({ event: "rate_limited", window: limit });
+      return jsonError("rate_limited", 429);
+    }
   } catch (error) {
     console.error("[chat] rate limit check failed:", error instanceof Error ? error.message : error);
     return jsonError("internal_error", 500);
@@ -100,7 +112,7 @@ export async function handleChat(request: Request, env: Env, overrides: Partial<
 
   const signal = request.signal;
   const query = buildRetrievalQuery(req);
-  const stats = { sources: 0, files: 0, topScore: 0, firstTokenMs: null as number | null, usage: null as LanguageModelUsage | null };
+  const stats = { sources: 0, files: 0, skippedFiles: 0, topScore: 0, firstTokenMs: null as number | null, usage: null as LanguageModelUsage | null };
   const read = deps.readAttachments ?? readAttachments;
 
   const stream = createUIMessageStream({
@@ -117,9 +129,13 @@ export async function handleChat(request: Request, env: Env, overrides: Partial<
       for (const f of readable) {
         writer.write({ type: "source-document", sourceId: f.sourceId, mediaType: f.mediaType, title: f.filename, filename: f.filename });
       }
+      // Lets the UI say which files were ignored and why (the model is told in the prompt).
+      const skipped = skippedAttachments(files);
+      if (skipped.length > 0) writer.write({ type: "data-attachments", id: "attachments", data: { skipped } });
 
       stats.sources = docs.length;
       stats.files = readable.length;
+      stats.skippedFiles = skipped.length;
       stats.topScore = docs[0]?.score ?? 0;
       writer.write({
         type: "data-retrieval",
@@ -131,7 +147,7 @@ export async function handleChat(request: Request, env: Env, overrides: Partial<
         model: resolved.model,
         system: buildSystemPrompt(req.locale, docs, files),
         messages: toTextTurns(req, HISTORY_TURNS).map((t) => ({ role: t.role, content: t.text })),
-        maxOutputTokens: MAX_OUTPUT_TOKENS,
+        maxOutputTokens: MAX_OUTPUT_TOKENS[req.locale],
         temperature: TEMPERATURE,
         maxRetries: 1,
         abortSignal: signal,
@@ -148,12 +164,12 @@ export async function handleChat(request: Request, env: Env, overrides: Partial<
           sendStart: false,
           sendSources: false,
           sendReasoning: false,
-          onError: (error) => errorCode(error, signal),
+          onError: (error) => reportError(error, signal),
           onEnd: ({ outcome }) => writer.setOutcome(outcome),
         }),
       );
     },
-    onError: (error) => errorCode(error, signal),
+    onError: (error) => reportError(error, signal),
     onEnd: ({ outcome }) => {
       deps.log({
         event: "chat",
@@ -161,6 +177,7 @@ export async function handleChat(request: Request, env: Env, overrides: Partial<
         locale: req.locale,
         sources: stats.sources,
         files: stats.files,
+        skippedFiles: stats.skippedFiles,
         topScore: Number(stats.topScore.toFixed(3)),
         inputTokens: stats.usage?.inputTokens ?? null,
         outputTokens: stats.usage?.outputTokens ?? null,

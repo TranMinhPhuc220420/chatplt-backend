@@ -7,14 +7,25 @@ export interface RetrievedDoc {
   score: number;
 }
 
+/** Why a file was not read. Sent to the client in the `data-attachments` part. */
+export type AttachmentSkipReason =
+  | "unsupported_type"
+  | "not_inline"
+  | "too_large"
+  | "total_too_large"
+  | "unreadable"
+  | "text_limit";
+
 export interface AttachmentText {
   sourceId: string;
   filename: string;
   mediaType: string;
   /** Extracted text, or null when the file was skipped or unreadable. */
   text: string | null;
-  /** Why the file was skipped or cut. */
+  /** Why the file was skipped or cut (for the prompt). */
   note?: string;
+  /** Set when `text` is null. */
+  skipReason?: AttachmentSkipReason;
 }
 
 const INSTRUCTIONS = {

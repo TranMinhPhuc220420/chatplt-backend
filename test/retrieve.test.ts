@@ -40,6 +40,24 @@ describe("buildRetrievalQuery", () => {
     expect(buildRetrievalQuery(req)).toBe(q);
   });
 
+  test("a whole Japanese question is not treated as a follow-up, though it is under 40 characters", () => {
+    const q = "Cloud Runのコールドスタート対策は?";
+    const req = ChatRequest.parse({ locale: "ja", messages: [user("前の質問です"), assistant("…"), user(q)] });
+    expect(q.length).toBeLessThan(40);
+    expect(buildRetrievalQuery(req)).toBe(q);
+  });
+
+  test("the threshold is in estimated tokens: a short English follow-up is joined", () => {
+    const req = ChatRequest.parse({ messages: [user("How do you handle cold starts on Cloud Run?"), assistant("…"), user("And the cost?")] });
+    expect(buildRetrievalQuery(req)).toBe("How do you handle cold starts on Cloud Run?\nAnd the cost?");
+  });
+
+  test("an English question of 10+ estimated tokens is used alone", () => {
+    const q = "What did you build for the logistics client?"; // 44 chars, 11 tokens
+    const req = ChatRequest.parse({ messages: [user("earlier question"), assistant("…"), user(q)] });
+    expect(buildRetrievalQuery(req)).toBe(q);
+  });
+
   test("a short first question is used alone", () => {
     expect(buildRetrievalQuery(ChatRequest.parse({ messages: [user("Skills?")] }))).toBe("Skills?");
   });
@@ -60,6 +78,7 @@ describe("retrieve", () => {
       p_locale: "ja",
       match_count: 8,
       min_score: 0.5,
+      p_embedding_model: "gemini-embedding-001",
     });
     expect(fakeEmbed).toHaveBeenCalledWith(["q"], "RETRIEVAL_QUERY", expect.objectContaining({ apiKey: "gem", model: "gemini-embedding-001", dims: 768 }));
   });
